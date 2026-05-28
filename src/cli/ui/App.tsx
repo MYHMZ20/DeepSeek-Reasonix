@@ -194,6 +194,7 @@ import {
 import { TurnTranslator } from "./state/TurnTranslator.js";
 import { cardsToDashboardMessages } from "./state/cards-to-messages.js";
 import { ChatScrollProvider, useChatScrollActions } from "./state/chat-scroll-provider.js";
+import { useChatScroll } from "./useChatScroll.js";
 import { hydrateCardsFromMessages } from "./state/hydrate.js";
 import { InflightProvider } from "./state/inflight-context.js";
 import { AgentStoreProvider, useAgentState, useAgentStore } from "./state/provider.js";
@@ -491,6 +492,8 @@ function AppInner({
   const [input, setInput] = useState("");
   const [composerCursor, setComposerCursor] = useState(0);
   const [busy, setBusy] = useState(false);
+  // Wire pageUp/pageDown/mouseScroll/end to the chat scroll store.
+  useChatScroll(historyScrollMode);
   const [slashUsage, setSlashUsage] = useState<Readonly<Record<string, number>>>(() =>
     loadSlashUsage(),
   );
@@ -1689,10 +1692,12 @@ function AppInner({
       return;
     }
     if (ev.pageUp && (busy || input.length === 0)) {
+      (globalThis as any).__SCROLL_DEBUG = ((globalThis as any).__SCROLL_DEBUG || 0) + 1;
       chatScroll.scrollPageUp();
       return;
     }
     if (ev.pageDown && (busy || input.length === 0)) {
+      (globalThis as any).__SCROLL_DEBUG = ((globalThis as any).__SCROLL_DEBUG || 0) - 1;
       chatScroll.scrollPageDown();
       return;
     }

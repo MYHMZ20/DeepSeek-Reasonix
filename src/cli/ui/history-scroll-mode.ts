@@ -16,10 +16,10 @@ export function resolveHistoryScrollMode({
   if (configured === "native") return "native";
   if (configured === "app") return "app";
   if (isKnownJumpProneTerminal(env)) return "app";
-  if (platform === "win32" && env.TERM_PROGRAM === undefined && env.MSYSTEM === undefined) {
-    return "native";
-  }
-  return "native";
+  // On plain Windows consoles (cmd / PowerShell without WT_SESSION),
+  // the alt buffer has no native scrollback, so app-managed scroll is
+  // the only way to scroll chat history.
+  return "app";
 }
 
 function isKnownJumpProneTerminal(env: NodeJS.ProcessEnv | Record<string, string | undefined>) {

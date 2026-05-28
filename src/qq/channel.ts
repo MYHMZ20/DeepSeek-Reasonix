@@ -169,6 +169,12 @@ export class QQChannel {
 
     this.qqUserId = openid;
     this.qqMessageId = msg.id;
+
+    if (verdict.bindRuntime) {
+      const fullMsg = `[绑定信息] 你的完整 OpenID 是: \`${openid}\`\n请复制后设置到配置中: \`qq.ownerOpenId\``;
+      this.callbacks.onSubmitMessage(fullMsg);
+    }
+
     this.callbacks.onSubmitMessage(`[QQ] ${text}`);
   }
 

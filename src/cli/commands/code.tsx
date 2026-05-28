@@ -2,21 +2,27 @@
 
 import { readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
+import { stdin } from "node:process";
+import { createInterface } from "node:readline/promises";
 import { buildCodeToolset } from "../../code/setup.js";
 import {
   DEFAULT_MODEL,
   bridgeEndpointEnv,
+  loadEndpoint,
   loadModel,
   normalizeMcpConfig,
   readConfig,
 } from "../../config.js";
 import { loadDotenv } from "../../env.js";
 import { t } from "../../i18n/index.js";
+import { CacheFirstLoop, DeepSeekClient, ImmutablePrefix } from "../../index.js";
 import { specToRaw } from "../../mcp/spec.js";
 import { detectForeignAgentPlatform } from "../../memory/project.js";
 import { sanitizeName } from "../../memory/session.js";
 import { markPhase } from "../startup-profile.js";
 import { chatCommand } from "./chat.js";
+import type { OutputFormat } from "./run.js";
+import { emitStreamJson } from "./run.js";
 
 export interface CodeOptions {
   /** Directory to root the filesystem tools at. Defaults to process.cwd(). */
@@ -53,6 +59,10 @@ export interface CodeOptions {
   systemAppendFile?: string;
   /** Disable SGR mouse tracking so the terminal keeps native selection and right-click behavior. */
   noMouse?: boolean;
+  /** Output format: "text" (default) for TUI, "stream-json" for NDJSON events. */
+  outputFormat?: OutputFormat;
+  /** Prompt text for headless stream-json mode. */
+  prompt?: string;
 }
 
 export async function codeCommand(opts: CodeOptions = {}): Promise<void> {
@@ -135,6 +145,39 @@ export async function codeCommand(opts: CodeOptions = {}): Promise<void> {
       systemAppendFile: systemAppendFileContents,
       modelId: resolvedModel,
     });
+
+  // Headless stream-json mode: bypass TUI, output NDJSON events to stdout.
+  if (opts.outputFormat === "stream-json") {
+    const prompt = opts.prompt ?? (await readStdin());
+    if (!prompt.trim()) {
+      process.stderr.write("error: no prompt provided (use --prompt or pipe via stdin)\n");
+      process.exit(1);
+    }
+
+    const ep = loadEndpoint();
+    const client = new DeepSeekClient({ apiKey: ep.apiKey, baseUrl: ep.baseUrl });
+    const systemPrompt = codeRebuildSystem();
+    const prefix = new ImmutablePrefix({
+      system: systemPrompt,
+      toolSpecs: tools?.specs(),
+    });
+    const loop = new CacheFirstLoop({
+      client,
+      prefix,
+      tools,
+      model: resolvedModel,
+      budgetUsd: opts.budgetUsd,
+      session: opts.noSession ? undefined : session,
+      hookCwd: rootDir,
+    });
+
+    for await (const ev of loop.step(prompt)) {
+      emitStreamJson(ev, resolvedModel);
+    }
+    await jobs.shutdown();
+    return;
+  }
+
   await chatCommand({
     model: resolvedModel,
     budgetUsd: opts.budgetUsd,
@@ -166,4 +209,13 @@ export async function codeCommand(opts: CodeOptions = {}): Promise<void> {
     dashboardToken: opts.dashboardToken,
     noMouse: opts.noMouse,
   });
+}
+
+async function readStdin(): Promise<string> {
+  if (stdin.isTTY) return "";
+  const rl = createInterface({ input: stdin });
+  const chunks: string[] = [];
+  for await (const line of rl) chunks.push(line);
+  rl.close();
+  return chunks.join("\n");
 }

@@ -25,6 +25,8 @@ import { openTranscriptFile, recordFromLoopEvent, writeRecord } from "../../tran
 import { formatMcpLifecycleEvent } from "../ui/mcp-lifecycle.js";
 import { formatMcpSlowToast } from "../ui/mcp-toast.js";
 
+export type OutputFormat = "text" | "stream-json";
+
 export interface RunOptions {
   task: string;
   model: string;
@@ -36,6 +38,8 @@ export interface RunOptions {
   mcp?: string[];
   /** Global prefix — only honored when a single anonymous server is given. */
   mcpPrefix?: string;
+  /** Output format: "text" (default) for human-readable, "stream-json" for NDJSON events. */
+  outputFormat?: OutputFormat;
 }
 
 async function ensureApiKey(): Promise<string> {
@@ -66,6 +70,52 @@ async function ensureApiKey(): Promise<string> {
   } finally {
     rl.close();
   }
+}
+
+/** Map a LoopEvent to an NDJSON line on stdout for stream-json consumers. */
+export function emitStreamJson(ev: import("../../loop/types.js").LoopEvent, model: string): void {
+  let out: Record<string, unknown> | null = null;
+
+  switch (ev.role) {
+    case "assistant_delta":
+      if (ev.content) out = { type: "text", delta: ev.content };
+      break;
+    case "tool_start":
+      out = { type: "tool_start", id: ev.callId, name: ev.toolName };
+      break;
+    case "tool":
+      out = {
+        type: "tool_result",
+        id: ev.callId,
+        name: ev.toolName,
+        output: ev.content,
+        isError: false,
+      };
+      break;
+    case "error":
+      out = { type: "error", message: ev.error ?? ev.content ?? "unknown error" };
+      break;
+    case "done":
+      out = { type: "done" };
+      break;
+    case "assistant_final":
+      if (ev.stats?.usage) {
+        out = {
+          type: "usage",
+          model: ev.stats.model ?? model,
+          inputTokens: ev.stats.usage.promptTokens,
+          outputTokens: ev.stats.usage.completionTokens,
+          costUsd: ev.stats.cost,
+        };
+      }
+      break;
+    case "warning":
+      out = { type: "warning", message: ev.content, severity: ev.severity ?? "low" };
+      break;
+    // tool_call_delta, status, steer — skip for stream-json (internal/bursty)
+  }
+
+  if (out) process.stdout.write(`${JSON.stringify(out)}\n`);
 }
 
 export async function runCommand(opts: RunOptions): Promise<void> {
@@ -172,16 +222,19 @@ export async function runCommand(opts: RunOptions): Promise<void> {
     });
   }
 
+  const streamJson = opts.outputFormat === "stream-json";
+
   try {
     for await (const ev of loop.step(opts.task)) {
-      if (ev.role === "assistant_delta" && ev.content) process.stdout.write(ev.content);
-      if (ev.role === "tool") process.stdout.write(`\n[tool ${ev.toolName}] ${ev.content}\n`);
-      if (ev.role === "error") process.stderr.write(`\n[error] ${ev.error}\n`);
-      if (ev.role === "done") process.stdout.write("\n");
+      if (streamJson) {
+        emitStreamJson(ev, opts.model);
+      } else {
+        if (ev.role === "assistant_delta" && ev.content) process.stdout.write(ev.content);
+        if (ev.role === "tool") process.stdout.write(`\n[tool ${ev.toolName}] ${ev.content}\n`);
+        if (ev.role === "error") process.stderr.write(`\n[error] ${ev.error}\n`);
+        if (ev.role === "done") process.stdout.write("\n");
+      }
       if (ev.role === "assistant_final" && ev.stats?.usage) {
-        // `reasonix run` is often used in CI / scripting — we want
-        // those turns to show up in `reasonix stats` too so the
-        // dashboard reflects all DeepSeek spend, not just TUI sessions.
         appendUsage({ session: null, model: ev.stats.model, usage: ev.stats.usage });
       }
       // Persist every non-streaming event — deltas would flood the file and
@@ -194,14 +247,16 @@ export async function runCommand(opts: RunOptions): Promise<void> {
     transcriptStream?.end();
   }
 
-  const s = loop.stats.summary();
-  process.stdout.write(
-    `\n— turns:${s.turns} cache:${(s.cacheHitRatio * 100).toFixed(1)}% ` +
-      `cost:$${s.totalCostUsd.toFixed(6)} save-vs-claude:${s.savingsVsClaudePct.toFixed(1)}%\n`,
-  );
-  if (opts.transcript) {
-    process.stdout.write(`\ntranscript: ${opts.transcript}\n`);
-    process.stdout.write(`  → npx reasonix replay ${opts.transcript}\n`);
+  if (!streamJson) {
+    const s = loop.stats.summary();
+    process.stdout.write(
+      `\n— turns:${s.turns} cache:${(s.cacheHitRatio * 100).toFixed(1)}% ` +
+        `cost:$${s.totalCostUsd.toFixed(6)} save-vs-claude:${s.savingsVsClaudePct.toFixed(1)}%\n`,
+    );
+    if (opts.transcript) {
+      process.stdout.write(`\ntranscript: ${opts.transcript}\n`);
+      process.stdout.write(`  → npx reasonix replay ${opts.transcript}\n`);
+    }
   }
 
   for (const c of clients) await c.close();

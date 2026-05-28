@@ -211,6 +211,8 @@ program
   )
   .option("--system-append <prompt>", t("ui.systemAppendHint"))
   .option("--system-append-file <path>", t("ui.systemAppendFileHint"))
+  .option("--output-format <fmt>", "output format: text (default) or stream-json")
+  .option("--prompt <text>", "prompt for headless stream-json mode (reads from stdin if omitted)")
   .option(
     "--profile [path]",
     "record a V8 CPU profile; saved on exit. Send the .cpuprofile back if you're reporting a perf bug.",
@@ -236,6 +238,8 @@ program
         noMouse: opts.mouse === false,
         systemAppend: opts.systemAppend,
         systemAppendFile: opts.systemAppendFile,
+        outputFormat: opts.outputFormat as import("./commands/run.js").OutputFormat | undefined,
+        prompt: opts.prompt,
       });
     } finally {
       if (profiling) await stopAndSaveCpuProfile();
@@ -347,6 +351,7 @@ program
   .option("--mcp-prefix <str>", t("ui.mcpPrefixHintShort"))
   .option("--no-config", t("ui.noConfigHint"))
   .option("--no-proxy", t("ui.noProxyHint"))
+  .option("--output-format <fmt>", "output format: text (default) or stream-json")
   .action(async (task: string, opts) => {
     persistEffortFlag(opts.effort);
     const defaults = resolveDefaults({
@@ -364,6 +369,7 @@ program
       transcript: opts.transcript,
       mcp: defaults.mcp,
       mcpPrefix: opts.mcpPrefix,
+      outputFormat: opts.outputFormat,
     });
   });
 
